@@ -1,0 +1,152 @@
+version: '3.8'
+
+networks:
+  kong-net:
+    driver: bridge
+
+services:
+  #-----------------------------------------------------
+  # Prometheus (เก็บข้อมูล Metrics)
+  #-----------------------------------------------------
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    restart: unless-stopped
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+    ports:
+      - "9090:9090"
+    networks:
+      - kong-net
+
+  #-----------------------------------------------------
+  # Grafana (แสดงผลข้อมูล)
+  #-----------------------------------------------------
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana-storage:/var/lib/grafana
+    depends_on:
+      - prometheus
+    networks:
+      - kong-net
+
+  #-----------------------------------------------------
+  # Kong Database (ใช้ร่วมกันระหว่าง Kong และ Konga)
+  #-----------------------------------------------------
+  kong-db:
+    image: postgres:9.6
+    container_name: kong-db
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=kong
+      - POSTGRES_DB=kong
+      - POSTGRES_PASSWORD=kong
+    ports:
+      - "5432:5432"
+    volumes:
+      - kong-db-storage:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kong"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - kong-net
+
+  #-----------------------------------------------------
+  # Kong (API Gateway)
+  #-----------------------------------------------------
+  kong-migration:
+    image: kong:latest
+    container_name: kong-migration
+    command: kong migrations bootstrap
+    restart: on-failure
+    environment:
+      - KONG_DATABASE=postgres
+      - KONG_PG_HOST=kong-db
+      - KONG_PG_USER=kong
+      - KONG_PG_PASSWORD=kong
+    depends_on:
+      - kong-db
+    networks:
+      - kong-net
+
+  kong:
+      image: kong:latest
+      container_name: kong
+      restart: unless-stopped
+      dns:
+        - 8.8.8.8
+      environment:
+        - KONG_DATABASE=postgres
+        - KONG_PG_HOST=kong-db
+        - KONG_PG_USER=kong
+        - KONG_PG_PASSWORD=kong
+        - KONG_PROXY_ACCESS_LOG=/dev/stdout
+        - KONG_ADMIN_ACCESS_LOG=/dev/stdout
+        - KONG_PROXY_ERROR_LOG=/dev/stderr
+        - KONG_ADMIN_ERROR_LOG=/dev/stderr
+        - KONG_ADMIN_LISTEN=0.0.0.0:8001, 0.0.0.0:8444 ssl
+        - KONG_PLUGINS=prometheus
+      ports:
+        - "8000:8000"
+        - "8443:8443"
+        - "8001:8001"
+        - "8444:8444"
+      depends_on:
+        - kong-migration
+      networks:
+        - kong-net
+
+  #-----------------------------------------------------
+  # Konga UI (Dashboard สำหรับจัดการ Kong) - เพิ่มเข้ามาใหม่
+  #-----------------------------------------------------
+  konga-prepare:
+    image: pantsel/konga
+    container_name: konga-prepare
+    command: "-c prepare -a postgres -u postgresql://kong:kong@kong-db:5432/konga_db"
+    restart: on-failure
+    depends_on:
+      - kong-db
+    networks:
+      - kong-net
+
+  konga:
+    image: pantsel/konga
+    container_name: konga
+    restart: unless-stopped
+    environment:
+      - DB_ADAPTER=postgres
+      - DB_HOST=kong-db
+      - DB_PORT=5432
+      - DB_USER=kong
+      - DB_PASSWORD=kong
+      - DB_DATABASE=konga_db # ใช้ฐานข้อมูลชื่อ konga_db (แยกจาก kong)
+      - TOKEN_SECRET=SomeRandomSecretStringForKonga # เปลี่ยนเป็นข้อความลับของคุณ
+    ports:
+      - "1337:1337"
+    depends_on:
+      - konga-prepare
+    networks:
+      - kong-net
+
+  #-----------------------------------------------------
+  # HTTPBIN Service (API สำหรับทดสอบ)
+  #-----------------------------------------------------
+  # httpbin-service:
+  #   image: kennethreitz/httpbin
+  #   container_name: httpbin-service
+  #   restart: unless-stopped
+  #   networks:
+  #     - kong-net
+
+volumes:
+  grafana-storage: {}
+  kong-db-storage: {}
